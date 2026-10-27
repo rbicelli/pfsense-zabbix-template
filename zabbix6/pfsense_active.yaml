@@ -1,5 +1,5 @@
 zabbix_export:
-  version: '7.0'
+  version: '6.0'
   template_groups:
     - uuid: 4918b88734c54bd094cff7585b5d71fc
       name: 'Templates/Network Devices'
