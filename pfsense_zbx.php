@@ -15,18 +15,6 @@ define('CRON_TIME_LIMIT', 300); // Time limit in seconds of speedtest and sysinf
 define('DEFAULT_TIME_LIMIT', 30); // Time limit in seconds otherwise
 define('SYSCHECK_STALE_LIMIT', 86400); // sysversion.json older than this means the cronjob is not running
 
-// Interface name prefixes that carry a TUNNEL rather than an internet uplink.
-// A site-to-site tunnel normally HAS a gateway, so without this test it is
-// indistinguishable from a WAN: it gets discovered as one and speed-tested
-// through the tunnel.
-//   ovpn*    OpenVPN            (ovpnc1, ovpns1)
-//   tun_wg*  WireGuard          (as named by the pfSense WireGuard package)
-//   wg<n>    WireGuard          (as named on plain FreeBSD)
-//   ipsec*   IPsec VTI, enc<n>  the IPsec enc device
-//   gif<n>   GIF, gre<n> GRE
-//   l2tp*, pptp*, tun<n>, tap<n>
-// pppoe* and ppp* are deliberately absent - those are real WAN uplinks.
-define('VPN_IF_PATTERN', '/^(ovpn|tun_wg|wg[0-9]|ipsec|enc[0-9]|gif[0-9]|gre[0-9]|l2tp|pptp|tun[0-9]|tap[0-9])/i');
 
 require_once('globals.inc');
 require_once('functions.inc');
@@ -132,6 +120,19 @@ function pfz_test(){
 // Interface Discovery
 // Improved performance
 function pfz_interface_discovery($is_wan=false,$is_cron=false) {
+    
+    // Interface name prefixes that carry a TUNNEL rather than an internet uplink.
+    // A site-to-site tunnel normally HAS a gateway, so without this test it is
+    // indistinguishable from a WAN: it gets discovered as one and speed-tested
+    // through the tunnel.
+    //   ovpn*    OpenVPN            (ovpnc1, ovpns1)
+    //   tun_wg*  WireGuard          (as named by the pfSense WireGuard package)
+    //   wg<n>    WireGuard          (as named on plain FreeBSD)
+    //   ipsec*   IPsec VTI, enc<n>  the IPsec enc device
+    //   gif<n>   GIF, gre<n> GRE
+    //   l2tp*, pptp*, tun<n>, tap<n>
+    // pppoe* and ppp* are deliberately absent - those are real WAN uplinks.
+    $vpn_if_pattern = '/^(ovpn|tun_wg|wg[0-9]|ipsec|enc[0-9]|gif[0-9]|gre[0-9]|l2tp|pptp|tun[0-9]|tap[0-9])/i';    
     $ifdescrs = get_configured_interface_with_descr(true);
     $ifaces = get_interface_arr();
     $ifcs=array();
@@ -158,7 +159,7 @@ function pfz_interface_discovery($is_wan=false,$is_cron=false) {
                         if (array_key_exists("gateway",$ifinfo)) $has_gw=true;
                         //	Issue #81 - https://stackoverflow.com/a/13818647/15093007
                         if (filter_var($ifinfo["ipaddr"], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) $has_public_ip=true;
-                        if (preg_match(VPN_IF_PATTERN, $ifinfo["if"])===1) $is_vpn=true;
+                        if (preg_match($vpn_if_pattern, $ifinfo["if"])===1) $is_vpn=true;
                         break;
                 }
         }
@@ -217,26 +218,26 @@ function pfz_interface_speedtest_value($ifname, $value){
 function pfz_speedtest_cron(){
 	require_once("services.inc");
 	$ifdescrs = get_configured_interface_with_descr(true);
-
 	$ifcs = pfz_interface_discovery(true, true);
-
 	foreach ($ifcs as $ifname) {
 		$ipaddr = null;
-
 		foreach ($ifdescrs as $ifn => $ifd) {
 			$ifinfo = get_interface_info($ifn);
 			if (($ifinfo['hwif'] ?? null) === $ifname) {
 				$ipaddr = $ifinfo['ipaddr'] ?? null;
+				$ipaddr6 = $ifinfo['ipaddrv6'] ?? null;
 				break;
 			}
 		}
-
-		// Only run the speedtest from a valid IPv4 source address
+		// Only run the speedtest from a valid IP address
 		if (!filter_var($ipaddr, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-			continue;
-		}
-
-		pfz_speedtest_exec($ifname, $ipaddr);
+            if (!filter_var($ipaddr6, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+                continue;
+            }            
+            pfz_speedtest_exec($ifname, $ipaddr6);
+		} else {
+            pfz_speedtest_exec($ifname, $ipaddr);
+        }
 	}
 }
 
@@ -1578,7 +1579,7 @@ function pfz_get_ref_cert_date($valuekey, $index){
 	echo $value;	
 }
 
-// Certificats validity date
+// Certificates validity date
 function pfz_get_cert_date($valuekey){
     global $config;    
     // Contains a list of refs that were revoked and should not be considered

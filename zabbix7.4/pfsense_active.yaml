@@ -173,9 +173,10 @@ zabbix_export:
       triggers:
       - uuid: 43391e9ed3134e689b0b09b1d124178b
         expression: 'last(/Template pfSense Active/pfsense.value[carp_status])>2'
-        name: 'CARP  Problems on {HOST.NAME}'
+        name: 'CARP  Problems'
+        url: 'https://docs.netgate.com/pfsense/en/latest/troubleshooting/ha-dhcp-failover.html'
         priority: HIGH
-        description: 'CARP Problems'
+        description: 'One or more DHCP Pools are experiencing failover problems. This could potentially cause other problems in your network.'
     - uuid: 61960002473248a59f26d953a59b4912
       name: 'Certificates Manager: latest validFrom'
       type: ZABBIX_ACTIVE
