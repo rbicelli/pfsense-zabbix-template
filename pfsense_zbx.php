@@ -15,18 +15,6 @@ define('CRON_TIME_LIMIT', 300); // Time limit in seconds of speedtest and sysinf
 define('DEFAULT_TIME_LIMIT', 30); // Time limit in seconds otherwise
 define('SYSCHECK_STALE_LIMIT', 86400); // sysversion.json older than this means the cronjob is not running
 
-// Interface name prefixes that carry a TUNNEL rather than an internet uplink.
-// A site-to-site tunnel normally HAS a gateway, so without this test it is
-// indistinguishable from a WAN: it gets discovered as one and speed-tested
-// through the tunnel.
-//   ovpn*    OpenVPN            (ovpnc1, ovpns1)
-//   tun_wg*  WireGuard          (as named by the pfSense WireGuard package)
-//   wg<n>    WireGuard          (as named on plain FreeBSD)
-//   ipsec*   IPsec VTI, enc<n>  the IPsec enc device
-//   gif<n>   GIF, gre<n> GRE
-//   l2tp*, pptp*, tun<n>, tap<n>
-// pppoe* and ppp* are deliberately absent - those are real WAN uplinks.
-define('VPN_IF_PATTERN', '/^(ovpn|tun_wg|wg[0-9]|ipsec|enc[0-9]|gif[0-9]|gre[0-9]|l2tp|pptp|tun[0-9]|tap[0-9])/i');
 
 require_once('globals.inc');
 require_once('functions.inc');
@@ -132,6 +120,19 @@ function pfz_test(){
 // Interface Discovery
 // Improved performance
 function pfz_interface_discovery($is_wan=false,$is_cron=false) {
+    
+    // Interface name prefixes that carry a TUNNEL rather than an internet uplink.
+    // A site-to-site tunnel normally HAS a gateway, so without this test it is
+    // indistinguishable from a WAN: it gets discovered as one and speed-tested
+    // through the tunnel.
+    //   ovpn*    OpenVPN            (ovpnc1, ovpns1)
+    //   tun_wg*  WireGuard          (as named by the pfSense WireGuard package)
+    //   wg<n>    WireGuard          (as named on plain FreeBSD)
+    //   ipsec*   IPsec VTI, enc<n>  the IPsec enc device
+    //   gif<n>   GIF, gre<n> GRE
+    //   l2tp*, pptp*, tun<n>, tap<n>
+    // pppoe* and ppp* are deliberately absent - those are real WAN uplinks.
+    $vpn_if_pattern = '/^(ovpn|tun_wg|wg[0-9]|ipsec|enc[0-9]|gif[0-9]|gre[0-9]|l2tp|pptp|tun[0-9]|tap[0-9])/i';    
     $ifdescrs = get_configured_interface_with_descr(true);
     $ifaces = get_interface_arr();
     $ifcs=array();
@@ -158,7 +159,7 @@ function pfz_interface_discovery($is_wan=false,$is_cron=false) {
                         if (array_key_exists("gateway",$ifinfo)) $has_gw=true;
                         //	Issue #81 - https://stackoverflow.com/a/13818647/15093007
                         if (filter_var($ifinfo["ipaddr"], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) $has_public_ip=true;
-                        if (preg_match(VPN_IF_PATTERN, $ifinfo["if"])===1) $is_vpn=true;
+                        if (preg_match($vpn_if_pattern, $ifinfo["if"])===1) $is_vpn=true;
                         break;
                 }
         }
@@ -217,26 +218,26 @@ function pfz_interface_speedtest_value($ifname, $value){
 function pfz_speedtest_cron(){
 	require_once("services.inc");
 	$ifdescrs = get_configured_interface_with_descr(true);
-
 	$ifcs = pfz_interface_discovery(true, true);
-
 	foreach ($ifcs as $ifname) {
 		$ipaddr = null;
-
 		foreach ($ifdescrs as $ifn => $ifd) {
 			$ifinfo = get_interface_info($ifn);
 			if (($ifinfo['hwif'] ?? null) === $ifname) {
 				$ipaddr = $ifinfo['ipaddr'] ?? null;
+				$ipaddr6 = $ifinfo['ipaddrv6'] ?? null;
 				break;
 			}
 		}
-
-		// Only run the speedtest from a valid IPv4 source address
+		// Only run the speedtest from a valid IP address
 		if (!filter_var($ipaddr, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-			continue;
-		}
-
-		pfz_speedtest_exec($ifname, $ipaddr);
+            if (!filter_var($ipaddr6, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+                continue;
+            }            
+            pfz_speedtest_exec($ifname, $ipaddr6);
+		} else {
+            pfz_speedtest_exec($ifname, $ipaddr);
+        }
 	}
 }
 
@@ -1219,12 +1220,13 @@ function pfz_get_system_value($section){
 	} else {
 		// Install the cron script
 		pfz_syscheck_cron_install();
-		if($section == "new_version_available") {
-			echo "0";
-		} else {
-			echo "";
-		}
-		return;
+        // Run it 
+        pfz_syscheck_cron();
+        if(file_exists($filename)) {
+            $sysVersion = json_decode(file_get_contents($filename), true);
+        } else {
+            echo "Error";
+        }
 	}
 	switch ($section){
 		case "version":
@@ -1244,14 +1246,79 @@ function pfz_get_system_value($section){
           	break;
      }
 }
+/**
+* Copied from util.inc and patched. 
+*/
+function get_drive_list_nocd(bool $check_controller = true) {
+	// list of drives to return
+	$drive_list = [];
+
+	/* SMART supports some disks directly, and some controllers directly,
+	 * See https://redmine.pfsense.org/issues/9042 */
+	$supported_controllers = [
+		'nvme'
+	];
+
+	// get disk devices; ignore sub-devices
+	$devices = [];
+	preg_match_all('/\b(?P<disks>[[:alpha:]]+\d+)\b/', get_single_sysctl("kern.disks"), $devices);
+	if (!empty($devices['disks']) && is_array($devices['disks'])) {
+		// ignore duplicate matches
+		$devices = array_unique($devices['disks']);
+		foreach ($devices as $device) {
+            // Patch: Ignore optical drives.
+            if(substr($device, 0, 2) === "cd") {
+                continue;
+            }
+			// get device info
+			$output = shell_exec("/usr/sbin/diskinfo -v /dev/{$device}");
+			if (empty($output)) {
+				continue;
+			}
+
+			// don't check the controller
+			if (!$check_controller) {
+				$drive_list[] = $device;
+				continue;
+			}
+
+			// get device controller
+			$device_controller = [];
+			preg_match('/^\s+(?P<controller>[\w\-]+)\s+# Attachment/im', $output, $device_controller);
+			if (!empty($device_controller['controller']) && is_string($device_controller['controller'])) {
+				$device_controller = $device_controller['controller'];
+
+				// supported controllers are queried directly
+				$regex_pattern = implode('|', array_values($supported_controllers));
+				$regex_pattern = "/\b(?:{$regex_pattern})\d+\b/";
+				if (preg_match($regex_pattern, $device_controller)) {
+					$drive_list[] = $device_controller;
+					// skip further processing for this device
+					continue;
+				}
+			}
+
+			// no attachment, or other controller
+			$drive_list[] = $device;
+		}
+	}
+
+	return $drive_list;
+}
+
+
 
 //S.M.A.R.T Status
 // Taken from /usr/local/www/widgets/widgets/smart_status.widget.php
 function pfz_get_smart_status(){
 
-	$devs = get_drive_list();
+	$devs = get_drive_list_nocd();
 	$status = 0;
-	foreach ($devs as $dev)  { ## for each found drive do                
+	foreach ($devs as $dev)  { ## for each found drive do      
+        if(substr($dev, 0, 2) == "cd") {
+            // Skip disk drives. 
+            continue;
+        }    
                 $smartdrive_is_displayed = true;
                 // This does nothing, only beaks the script when you have an NMVE disk
 		//$dev_ident = exec("diskinfo -v /dev/$dev | grep ident   | awk '{print $1}'"); ## get identifier from drive
@@ -1512,7 +1579,7 @@ function pfz_get_ref_cert_date($valuekey, $index){
 	echo $value;	
 }
 
-// Certificats validity date
+// Certificates validity date
 function pfz_get_cert_date($valuekey){
     global $config;    
     // Contains a list of refs that were revoked and should not be considered
