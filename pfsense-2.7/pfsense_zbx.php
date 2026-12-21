@@ -1055,10 +1055,12 @@ function pfz_dhcp_check_failover(){
 	// Check DHCP Failover Status
 	// Returns number of failover pools which state is not normal or
 	// different than peer state
-	$failover = pfz_dhcp_get("failover");
+	require_once("system.inc");
+	// false: skip the reverse DNS lookup of every lease
+	$leases = system_get_dhcpleases(false);
 	$ret = 0;
-	foreach ($failover as $f){
-		if ( ($f["mystate"]!="normal") || ($f["mystate"]!=$f["peerstate"])) {
+	foreach ($leases["failover"] as $f){
+		if ( ($f["mystate"]!="normal") || ($f["mystate"]!=$f["partnerstate"])) {
 			$ret++;
 		}
 	}		
