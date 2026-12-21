@@ -840,7 +840,6 @@ function pfz_carp_status($echo = true){
           if ($status_changed) {
                //CARP Status is inconsistent across interfaces
                $ret=3;
-               echo 3;          
           } else {
                if ($prev_status=="MASTER")
                     $ret = 1;                    
